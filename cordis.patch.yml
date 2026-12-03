@@ -1,0 +1,3 @@
+- insert:
+    - id: task-windows
+      name: dsh-task-windows

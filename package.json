@@ -1,0 +1,19 @@
+{
+  "name": "dsh-task-windows",
+  "version": "0.1.0-alpha.1",
+  "description": "在支持任务窗口的 DeepSeek Harness 桌面版中打开独立工作窗口",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "desktop-source.patch", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

@@ -1,0 +1,807 @@
+diff --git a/apps/desktop/README.i18n.yaml b/apps/desktop/README.i18n.yaml
+index 6060f79da9..37fe729b66 100644
+--- a/apps/desktop/README.i18n.yaml
++++ b/apps/desktop/README.i18n.yaml
+@@ -21,8 +21,8 @@
+   en: 5f2d25a1d8472647
+   zh: 2acb5c5d7d1917e2
+ /deepseek-harness-desktop/closing-the-window-and-quitting:
+-  en: 24387a07ae4eb8e7
+-  zh: 0119352685cf273c
++  en: 6b5278bfda88c6d0
++  zh: b210511ee506cee7
+ /deepseek-harness-desktop/key-technical-decisions:
+   en: 3724c53da4f7647b
+   zh: 76ae549d43c99bb4
+diff --git a/apps/desktop/README.md b/apps/desktop/README.md
+index e0bb92c5b7..dfe71727b3 100644
+--- a/apps/desktop/README.md
++++ b/apps/desktop/README.md
+@@ -66,6 +66,8 @@ Command registration is optional after installing Desktop. Use **Manage dsh Comm
+ 
+ ## Closing the window and quitting
+ 
++New Task Window in the application menu opens another Desktop view of the running Host. The new window keeps its own current Session during reload.
++
+ Closing the main window (macOS close button and ⌘W; Windows ×, Alt+F4, and the taskbar Close window command) hides it; Windows asks for acknowledgement before the first hide. The page and the Host keep running, tasks continue, and the next show presents the same document with its session, drafts, and scroll position; a fullscreen macOS window leaves fullscreen before hiding. The window returns through the Dock icon, a second launch, or `dsh://open` on macOS, and through the tray on Windows. Minimize is unchanged. Closing the welcome window before the workspace opens quits on Windows and, on macOS, keeps the application in the Dock without a window.
+ 
+ Windows keeps a tray icon for the whole run. Its tooltip is the product name, a single click shows and focuses the window, and the context menu offers Open DeepSeek Harness and Quit DeepSeek Harness in the shell locale. Before the first hide, the shared update-dialog overlay explains that running tasks continue and the window can be reopened from the system tray. Confirm hides the window and writes `background-close-confirmed` under Electron userData; Escape, dismissal, or dialog failure keeps the window visible and does not record acknowledgement. Repeated close requests focus the existing shell dialog. In-place updates retain the marker and uninstall removes it. The old `background-notice-shown` marker does not suppress this confirmation. Closing the window sends no system notification. The tray bitmaps are `resources/tray-windows.ico`, rendered from `resources/icon-windows.svg` at 16, 20, 24, 32, 40, 48, and 64 pixels by `pnpm run render:tray-icon`, and packaged as `resources/tray.ico`. macOS ships no menu bar icon.
+diff --git a/apps/desktop/README.zh.md b/apps/desktop/README.zh.md
+index 430ac4ad3d..77b654f13b 100644
+--- a/apps/desktop/README.zh.md
++++ b/apps/desktop/README.zh.md
+@@ -66,6 +66,8 @@ macOS 安装会创建 `/usr/local/bin/dsh`；目录权限需要时，系统会
+ 
+ ## 关闭窗口与退出
+ 
++应用菜单中的「新建任务窗口」为当前 Host 打开另一个桌面视图。刷新后，新窗口恢复自己选中的会话。
++
+ 关闭主窗口（macOS 的关闭按钮和 ⌘W；Windows 的 ×、Alt+F4 和任务栏"关闭窗口"）会隐藏窗口；Windows 首次隐藏前需要确认。页面和 Host 继续运行，任务不受影响，下次显示时仍是原来的文档，会话、草稿和滚动位置都保留；macOS 全屏窗口先退出全屏再隐藏。macOS 通过 Dock 图标、再次启动或 `dsh://open` 找回窗口，Windows 通过托盘找回。最小化行为不变。进入工作区前关闭欢迎窗口，Windows 上走退出流程，macOS 上应用留在 Dock 中且没有窗口。
+ 
+ Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 DeepSeek Harness"和"退出 DeepSeek Harness"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.svg` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
+diff --git a/apps/desktop/src/directory-picker.ts b/apps/desktop/src/directory-picker.ts
+index e7cf84c393..2898f81d1b 100644
+--- a/apps/desktop/src/directory-picker.ts
++++ b/apps/desktop/src/directory-picker.ts
+@@ -1,16 +1,16 @@
+ /** Window-owned workspace directory dialogs for the local Desktop renderer. */
+ 
+-import { dialog, ipcMain, type BrowserWindow } from 'electron'
++import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+ import { DESKTOP_IPC, assertDesktopSender } from './ipc.ts'
+ 
+ /**
+  * Install the application-lifetime directory picker IPC handler.
+- * @param getWindow - Current local application window; shell pages and subframes cannot open dialogs.
++ * @param getWindow - resolves the managed window that owns the calling page.
+  */
+-export function installDesktopDirectoryPicker(getWindow: () => BrowserWindow | undefined): void {
++export function installDesktopDirectoryPicker(getWindow: (event: IpcMainInvokeEvent) => BrowserWindow | undefined): void {
+   const pending = new WeakMap<BrowserWindow, Promise<string | null>>()
+   ipcMain.handle(DESKTOP_IPC.directoryPick, async (event) => {
+-    const window = getWindow()
++    const window = getWindow(event)
+     if (window === undefined || window.isDestroyed() || event.sender !== window.webContents
+       || event.senderFrame !== window.webContents.mainFrame) {
+       throw new Error('dsh desktop: rejected directory picker from an unowned renderer')
+diff --git a/apps/desktop/src/ipc.ts b/apps/desktop/src/ipc.ts
+index fc19021fa6..528ef57c31 100644
+--- a/apps/desktop/src/ipc.ts
++++ b/apps/desktop/src/ipc.ts
+@@ -17,6 +17,7 @@ export const DESKTOP_IPC = {
+   onboardingActive: 'dsh-desktop:onboarding-active',
+   onboardingApiKey: 'dsh-desktop:onboarding-api-key',
+   bootFailed: 'dsh-desktop:boot-failed',
++  taskWindowOpen: 'dsh-desktop:task-window-open',
+   browserAcquire: 'dsh-desktop:browser-acquire',
+   browserRelease: 'dsh-desktop:browser-release',
+   browserOpenRequested: 'dsh-desktop:browser-open-requested',
+diff --git a/apps/desktop/src/keyboard.ts b/apps/desktop/src/keyboard.ts
+index d41f6b47c2..abdace1700 100644
+--- a/apps/desktop/src/keyboard.ts
++++ b/apps/desktop/src/keyboard.ts
+@@ -8,7 +8,7 @@ import { DESKTOP_IPC, assertDesktopSender } from './ipc.ts'
+ 
+ /**
+  * Install application-owned configuration handlers and attach each product window's input lifecycle.
+- * @param getWindow - current product window.
++ * @param getWindows - currently owned product windows, read live on every use.
+  * @param userData - Electron-resolved device preference directory.
+  * @param platform - local device platform.
+  * @param updateMenu - rebuild the application menu when the close accelerator or availability changes.
+@@ -16,7 +16,7 @@ import { DESKTOP_IPC, assertDesktopSender } from './ipc.ts'
+  * @returns menu construction, editor key delivery, window attachment, and teardown operations.
+  */
+ export function installDesktopShortcuts(
+-  getWindow: () => BrowserWindow | undefined, userData: string, platform: ShortcutPlatform, updateMenu: () => void,
++  getWindows: () => Iterable<BrowserWindow>, userData: string, platform: ShortcutPlatform, updateMenu: () => void,
+   overlayInput: (window: BrowserWindow) => { readonly revision: number; readonly blocked: boolean },
+ ): {
+   fileMenu(labels: { fileMenu: string; closePage: string }): MenuItemConstructorOptions
+@@ -47,9 +47,16 @@ export function installDesktopShortcuts(
+   const guestInputs = new Map<WebContents, { window: BrowserWindow; reset(): void }>()
+   const closeAccelerator = (): string | undefined => presentBinding(closeBinding, platform).aria
+     ?.replace('Meta+', 'Command+').replace(/Arrow(Up|Down|Left|Right)$/u, '$1')
++  const managedWindows = (): BrowserWindow[] => {
++    const windows: BrowserWindow[] = []
++    for (const window of getWindows()) if (!window.isDestroyed()) windows.push(window)
++    return windows
++  }
++  const focusedWindow = (): BrowserWindow | undefined => managedWindows().find(window => window.isFocused())
++  const productPage = (window: BrowserWindow): boolean => window.webContents.mainFrame.url.startsWith('dsh-app://app/')
+   const sendMenuClose = (): void => {
+-    const window = getWindow()
+-    if (window === undefined || window.isDestroyed() || !window.isFocused() || !window.isEnabled()
++    const window = focusedWindow()
++    if (window === undefined || !window.isEnabled()
+       || revision === undefined || recording || overlayInput(window).blocked) return
+     window.webContents.send(DESKTOP_IPC.shortcutsInput, { kind: 'menu', commandId: 'page.close', revision })
+   }
+@@ -64,16 +71,15 @@ export function installDesktopShortcuts(
+     const close = rows.find(row => row.id === 'page.close')
+     closeBinding = close?.issue === null && close.conflicts.length === 0 ? close.binding : null
+     if (wasEnabled !== (revision !== undefined) || previousAccelerator !== closeAccelerator()) updateMenu()
+-    const window = getWindow()
+-    if (window !== undefined && !window.isDestroyed() && window.webContents.mainFrame.url.startsWith('dsh-app://app/')) {
+-      window.webContents.send(DESKTOP_IPC.shortcutsChanged, snapshot)
++    for (const window of managedWindows()) {
++      if (productPage(window)) window.webContents.send(DESKTOP_IPC.shortcutsChanged, snapshot)
+     }
+   }
+   const persistence = desktopKeybindings(userData, platform, publish)
+   const assertSender = (event: IpcMainInvokeEvent): BrowserWindow => {
+-    const window = getWindow()
+-    if (window === undefined || window.isDestroyed() || event.sender !== window.webContents
+-      || event.senderFrame !== window.webContents.mainFrame) throw new Error('desktop shortcuts: rejected sender')
++    const window = managedWindows().find(window => event.sender === window.webContents
++      && event.senderFrame === window.webContents.mainFrame)
++    if (window === undefined) throw new Error('desktop shortcuts: rejected sender')
+     assertDesktopSender(event, ['app'])
+     return window
+   }
+@@ -119,6 +125,8 @@ export function installDesktopShortcuts(
+     const clear = (): void => {
+       resetInput()
+       if (guestName !== undefined) return
++      // Keep the shared catalog while another managed window still hosts the product page.
++      if (managedWindows().some(other => other !== window && productPage(other))) return
+       definitions = []; keys.clear(); recording = false
+       persistence.setDefinitions(null)
+     }
+@@ -136,7 +144,7 @@ export function installDesktopShortcuts(
+         contents.setIgnoreMenuShortcuts(true)
+         return
+       }
+-      if (window !== getWindow() || !window.isFocused() || !window.isEnabled() || revision === undefined
++      if (!managedWindows().includes(window) || !window.isFocused() || !window.isEnabled() || revision === undefined
+         || (guestName !== undefined && !contents.isFocused())) {
+         contents.setIgnoreMenuShortcuts(false)
+         held.clear()
+@@ -223,8 +231,8 @@ export function installDesktopShortcuts(
+ 
+   return {
+     sendEditingKey(keyCode, modifiers) {
+-      const window = getWindow()
+-      if (window === undefined || window.isDestroyed() || overlayInput(window).blocked) return
++      const window = focusedWindow()
++      if (window === undefined || overlayInput(window).blocked) return
+       const contents = [...guestInputs].find(([guest, owner]) => owner.window === window && !guest.isDestroyed() && guest.isFocused())?.[0]
+         ?? window.webContents
+       contents.focus()
+diff --git a/apps/desktop/src/locale.ts b/apps/desktop/src/locale.ts
+index 5d9d4607c7..d5c59cb5a2 100644
+--- a/apps/desktop/src/locale.ts
++++ b/apps/desktop/src/locale.ts
+@@ -98,6 +98,7 @@ export const en = {
+   welcomeKeyFailed: 'Could not save the API key. Please try again.',
+   welcomeContinueFailed: 'Could not open the workspace. Please try again.',
+   checkUpdatesMenu: 'Check for Updates…',
++  newTaskWindowMenu: 'New Task Window',
+   reloadPageMenu: 'Reload Page',
+   restartAppHostMenu: 'Restart App and Host',
+   updateCheckFailedTitle: 'Update Check Failed',
+@@ -269,6 +270,7 @@ export const zh = {
+   welcomeKeyFailed: '无法保存 API 密钥，请重试。',
+   welcomeContinueFailed: '无法打开工作区，请重试。',
+   checkUpdatesMenu: '检查更新…',
++  newTaskWindowMenu: '新建任务窗口',
+   reloadPageMenu: '刷新页面',
+   restartAppHostMenu: '重启应用与 Host',
+   updateCheckFailedTitle: '更新检查失败',
+diff --git a/apps/desktop/src/main.ts b/apps/desktop/src/main.ts
+index 2afdfd7194..fa099fe66f 100644
+--- a/apps/desktop/src/main.ts
++++ b/apps/desktop/src/main.ts
+@@ -3,6 +3,7 @@ import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
+ /** Electron shell: desktop project ownership, custom protocol, windows, and lifecycle. */
+ 
+ import { readFile, writeFile } from 'node:fs/promises'
++import { randomUUID } from 'node:crypto'
+ import { join } from 'node:path'
+ import { fileURLToPath } from 'node:url'
+ import {
+@@ -400,6 +401,7 @@ async function main(): Promise<void> {
+   })
+   const appPreload = fileURLToPath(new URL('./preload-app.cjs', import.meta.url))
+   const applicationUrl = `${SCHEME}://app/`
++  const taskWindows = new Map<number, BrowserWindow>()
+   let hostUrl: string | undefined
+   let hostCookie: string | undefined
+   const browserGuests = new DesktopBrowserGuests(() => hostUrl)
+@@ -420,8 +422,9 @@ async function main(): Promise<void> {
+   let previousAccountStatus: string | undefined
+   const assertProductSender = (event: IpcMainInvokeEvent): void => {
+     assertDesktopSender(event, ['app'])
+-    if (mainWindow === undefined || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+-      || event.senderFrame === null || event.senderFrame !== mainWindow.webContents.mainFrame) {
++    const window = taskWindows.get(event.sender.id) ?? mainWindow
++    if (window === undefined || window.isDestroyed() || event.sender !== window.webContents
++      || event.senderFrame === null || event.senderFrame !== window.webContents.mainFrame) {
+       throw new Error('dsh desktop: rejected IPC from an unowned renderer')
+     }
+   }
+@@ -681,9 +684,13 @@ async function main(): Promise<void> {
+     return Promise.resolve(new Response(null, { status: 404 }))
+   })
+ 
+-  installDesktopDirectoryPicker(() => mainWindow)
++  const productWindow = (event: IpcMainInvokeEvent): BrowserWindow | undefined =>
++    taskWindows.get(event.sender.id) ?? mainWindow
++  const productWindows = (): BrowserWindow[] =>
++    mainWindow === undefined ? [...taskWindows.values()] : [mainWindow, ...taskWindows.values()]
++  installDesktopDirectoryPicker(productWindow)
+   installMicrophonePermissions(session.defaultSession, () => mainWindow?.webContents)
+-  const shortcuts = installDesktopShortcuts(() => mainWindow, app.getPath('userData'),
++  const shortcuts = installDesktopShortcuts(productWindows, app.getPath('userData'),
+     process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', () => { refreshApplicationMenu() }, window => updateOverlays.input(window))
+   app.on('will-quit', () => { shortcuts.dispose() })
+ 
+@@ -696,6 +703,11 @@ async function main(): Promise<void> {
+ 
+   ipcMain.handle(DESKTOP_IPC.bootFailed, (event, message: unknown) => {
+     assertDesktopSender(event, ['app'])
++    if (taskWindows.has(event.sender.id) && event.senderFrame === event.sender.mainFrame) {
++      if (typeof message === 'string') console.error('task window failed to boot', message)
++      BrowserWindow.fromWebContents(event.sender)?.close()
++      return
++    }
+     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+       throw new Error('dsh desktop: rejected startup failure from a non-primary frame')
+     }
+@@ -713,7 +725,9 @@ async function main(): Promise<void> {
+   })
+ 
+   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] }, (details, callback) => {
+-    if (hostUrl === undefined || hostCookie === undefined || details.webContentsId !== mainWindow?.webContents.id) {
++    const { webContentsId } = details
++    if (hostUrl === undefined || hostCookie === undefined || webContentsId === undefined
++      || (webContentsId !== mainWindow?.webContents.id && !taskWindows.has(webContentsId))) {
+       callback({})
+       return
+     }
+@@ -751,8 +765,9 @@ async function main(): Promise<void> {
+     if (source === 'light' || source === 'dark' || source === 'system') nativeTheme.themeSource = source
+   })
+   ipcMain.handle(DESKTOP_IPC.localeBootstrap, async (event) => {
+-    if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame
+-      || new URL(event.senderFrame.url).origin !== new URL(applicationUrl).origin) {
++    assertDesktopSender(event, ['app'])
++    if (event.senderFrame !== event.sender.mainFrame
++      || (event.sender !== mainWindow?.webContents && !taskWindows.has(event.sender.id))) {
+       throw new Error('desktop welcome: rejected locale request from an unowned frame')
+     }
+     if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
+@@ -778,11 +793,15 @@ async function main(): Promise<void> {
+     return readDeviceInfo()
+   })
+   ipcMain.handle(DESKTOP_IPC.onboardingApiKey, async (event) => {
+-    assertProductSender(event)
++    assertDesktopSender(event, ['app'])
++    const window = productWindow(event)
++    if (window === undefined || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
++      throw new Error('dsh desktop: rejected IPC from an unowned renderer')
++    }
+     return (await readWelcomeState()).hasApiKey
+   })
+   ipcMain.on(DESKTOP_IPC.onboardingActive, (event, active: unknown) => {
+-    const window = mainWindow
++    const window = productWindow(event)
+     if (window === undefined || window.isDestroyed() || event.sender !== window.webContents
+       || event.senderFrame !== window.webContents.mainFrame
+       || !event.senderFrame.url.startsWith(`${SCHEME}://app/`) || typeof active !== 'boolean') return
+@@ -951,6 +970,44 @@ async function main(): Promise<void> {
+       { role: 'hideOthers', label: currentDesktopLocale().messages.hideOtherApplications },
+       { role: 'unhide', label: currentDesktopLocale().messages.showAllApplications }, { type: 'separator' }]
+     : []
++  const openTaskWindow = async (): Promise<void> => {
++    if (!enteredWorkspace || quitting) return
++    const window = createWindow(appPreload)
++    const id = window.webContents.id
++    if (process.platform === 'win32') {
++      window.setMenu(Menu.buildFromTemplate([{
++        label: currentDesktopLocale().messages.application,
++        submenu: [taskWindowItem()],
++      }, { role: 'editMenu' }]))
++    }
++    taskWindows.set(id, window)
++    window.once('closed', () => { taskWindows.delete(id) })
++    window.webContents.on('will-navigate', (event, target) => {
++      if (!target.startsWith(applicationUrl)) event.preventDefault()
++    })
++    shortcuts.attach(window)
++    try {
++      await window.loadURL(`${applicationUrl}#taskWindow=${randomUUID()}`)
++      if (!window.isDestroyed()) window.show()
++    } catch (error) {
++      if (!window.isDestroyed()) window.destroy()
++      throw error
++    }
++  }
++  const taskWindowItem = (): MenuItemConstructorOptions => ({
++    id: 'new-task-window',
++    label: currentDesktopLocale().messages.newTaskWindowMenu,
++    accelerator: 'CommandOrControl+Shift+N',
++    click: () => { void openTaskWindow().catch((error: unknown) => { console.error('failed to open task window', error) }) },
++  })
++  ipcMain.handle(DESKTOP_IPC.taskWindowOpen, async (event) => {
++    assertDesktopSender(event, ['app'])
++    const window = productWindow(event)
++    if (window === undefined || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
++      throw new Error('dsh desktop: rejected task window request')
++    }
++    await openTaskWindow()
++  })
+   const applicationItems = (): MenuItemConstructorOptions[] => [
+     // Windows has no system About panel; Electron's fallback is a plain
+     // message box, so the shell shows its own dimmed dialog instead.
+@@ -959,6 +1016,7 @@ async function main(): Promise<void> {
+         click: () => { void showAbout().catch((error: unknown) => { console.error(error) }) } }
+       : { label: currentDesktopLocale().messages.aboutMenu, role: 'about' },
+     { type: 'separator' },
++    taskWindowItem(),
+     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
+     ...process.platform === 'darwin' || process.platform === 'win32'
+       ? [{ label: currentDesktopLocale().messages.cliCommandMenu, click: () => { void commandManager.show() } }] : [],
+diff --git a/apps/desktop/src/preload-app.ts b/apps/desktop/src/preload-app.ts
+index f590b8bc8b..d805686a7d 100644
+--- a/apps/desktop/src/preload-app.ts
++++ b/apps/desktop/src/preload-app.ts
+@@ -99,6 +99,12 @@ syncNativeTheme()
+ // Main-process IPC also verifies the owning window and top frame.
+ contextBridge.exposeInMainWorld('dshDesktop', location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame ? createProductApi() : { protocolVersion: 1 })
+ 
++if (location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame) {
++  contextBridge.exposeInMainWorld('dshTaskWindows', {
++    open: () => ipcRenderer.invoke(DESKTOP_IPC.taskWindowOpen) as Promise<void>,
++  })
++}
++
+ if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
+   contextBridge.exposeInMainWorld('__DSH_LOCALE__', {
+     read: () => ipcRenderer.invoke(DESKTOP_IPC.localeBootstrap),
+diff --git a/apps/desktop/tests/keyboard.spec.ts b/apps/desktop/tests/keyboard.spec.ts
+index 3d435e52f8..45acd11230 100644
+--- a/apps/desktop/tests/keyboard.spec.ts
++++ b/apps/desktop/tests/keyboard.spec.ts
+@@ -53,7 +53,7 @@ type KeyboardFixture = Omit<ReturnType<typeof installDesktopShortcuts>, 'attach'
+ }
+ // Electron is substituted at module load; fixtures implement the native members exercised by this installer.
+ const installFixture = installDesktopShortcuts as (
+-  getWindow: () => WindowFixture | undefined, userData: string,
++  getWindows: () => Iterable<WindowFixture>, userData: string,
+   platform: Parameters<typeof installDesktopShortcuts>[2], updateMenu: () => void,
+   overlayInput: (window: WindowFixture) => { readonly revision: number; readonly blocked: boolean },
+ ) => KeyboardFixture
+@@ -89,7 +89,8 @@ async function fixture(platform: 'macos' | 'windows' | 'linux' = 'macos') {
+   let current: WindowFixture | undefined = window
+   const updateMenu = vi.fn()
+   const updateOverlays = new DesktopUpdateOverlays()
+-  const keyboard = installFixture(() => current, root, platform, updateMenu, window => updateOverlays.input(window as BrowserWindow))
++  const keyboard = installFixture(() => current === undefined ? [] : [current], root, platform,
++    updateMenu, window => updateOverlays.input(window as BrowserWindow))
+   keyboard.attach(current)
+   onTestFinished(() => { keyboard.dispose() })
+   const handlers = new Map<string, (event: InvokeFixture, ...args: unknown[]) => unknown>(
+diff --git a/apps/desktop/tests/main-startup.spec.ts b/apps/desktop/tests/main-startup.spec.ts
+index d9a8f3103b..9b9bb9ae1a 100644
+--- a/apps/desktop/tests/main-startup.spec.ts
++++ b/apps/desktop/tests/main-startup.spec.ts
+@@ -34,6 +34,8 @@ const harness = await vi.hoisted(async () => {
+     return { promise, resolve, reject }
+   }
+   const windows: FakeWindow[] = []
++  // Distinct WebContents ids let sender-id checks tell windows apart, as Electron assigns them.
++  let nextWebContentsId = 42
+   let windowFailure: Error | undefined
+   const powerMonitor = new EventEmitter()
+   const hosts: FakeHost[] = []
+@@ -71,13 +73,14 @@ const harness = await vi.hoisted(async () => {
+     destroyed = false
+     readonly urls: string[] = []
+     readonly webContents = Object.assign(new EventEmitter(), {
+-      id: 42,
++      id: nextWebContentsId++,
+       setWindowOpenHandler: vi.fn(),
+       insertCSS: vi.fn(async () => 'blur'),
+       removeInsertedCSS: vi.fn(async () => {}),
+       openDevTools: vi.fn(),
+       getURL: () => this.urls.at(-1) ?? '',
+       mainFrame: { url: '' },
++      get focusedFrame() { return this.mainFrame },
+       getZoomFactor: () => 1,
+       isDestroyed: () => this.destroyed,
+       setIgnoreMenuShortcuts: vi.fn(),
+@@ -112,6 +115,7 @@ const harness = await vi.hoisted(async () => {
+     visible = true
+     isVisible() { return this.visible }
+     isFocused() { return true }
++    isEnabled() { return true }
+     async loadURL(url: string) {
+       this.urls.push(url)
+       this.webContents.mainFrame.url = url
+@@ -239,6 +243,7 @@ const harness = await vi.hoisted(async () => {
+     reset() {
+       accountListener = undefined
+       windows.length = 0; hosts.length = 0; handlers.clear(); app.removeAllListeners()
++      nextWebContentsId = 42
+       trays.length = 0
+       backgroundNotice.markerPath = undefined
+       shellDialog.isOpen = false
+@@ -973,7 +978,7 @@ describe('desktop main startup', () => {
+     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
+     const application = handler(event, 'application', 48, 34)
+     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
+-      '关于 DeepSeek Harness', 'separator', '检查更新…', '管理 dsh 命令…', 'separator', '退出',
++      '关于 DeepSeek Harness', 'separator', '新建任务窗口', '检查更新…', '管理 dsh 命令…', 'separator', '退出',
+     ])
+     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
+     expect(harness.popup.mock.lastCall![0].callback).toBeTypeOf('function')
+@@ -1010,8 +1015,8 @@ describe('desktop main startup', () => {
+       : ['Application', 'editMenu'])
+     const application = template[0]!.submenu as MenuItemConstructorOptions[]
+     expect(application.filter(item => item.visible !== false).map(describeItem)).toEqual(platform === 'darwin'
+-      ? ['about', 'separator', en.checkUpdatesMenu, en.cliCommandMenu, 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
+-      : ['about', 'separator', en.checkUpdatesMenu, 'separator', 'quit'])
++      ? ['about', 'separator', en.newTaskWindowMenu, en.checkUpdatesMenu, en.cliCommandMenu, 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
++      : ['about', 'separator', en.newTaskWindowMenu, en.checkUpdatesMenu, 'separator', 'quit'])
+     expect(harness.menu.setApplicationMenu).toHaveBeenCalledOnce()
+   })
+ 
+@@ -1043,7 +1048,7 @@ describe('desktop main startup', () => {
+     harness.hosts[0]!.ready.resolve()
+     await Promise.resolve(invoke(DESKTOP_IPC.boot))
+     const handler = harness.socketHeaders.mock.calls[0]![1] as (
+-      details: { url: string; webContentsId: number; requestHeaders: Record<string, string> },
++      details: { url: string; webContentsId?: number; requestHeaders: Record<string, string> },
+       callback: (result: unknown) => void,
+     ) => void
+     const callback = vi.fn()
+@@ -1061,6 +1066,10 @@ describe('desktop main startup', () => {
+     expect(callback).toHaveBeenLastCalledWith({})
+     handler({ ...details, url: `${socketProtocol === 'wss:' ? 'ws:' : 'wss:'}//127.0.0.1:3080/api/remote.mux` }, callback)
+     expect(callback).toHaveBeenLastCalledWith({})
++
++    harness.windows[0]!.destroy()
++    handler({ url: details.url, requestHeaders: details.requestHeaders }, callback)
++    expect(callback).toHaveBeenLastCalledWith({})
+   })
+ 
+   it('shares login key discovery with onboarding and rejects foreign renderers', async () => {
+@@ -1096,6 +1105,129 @@ describe('desktop main startup', () => {
+     expect(window.setSize).not.toHaveBeenCalled()
+   })
+ 
++  it('serves product IPC and shortcut broadcasts to an open task window', async () => {
++    await readyWorkspace()
++    const main = harness.windows[0]!
++    await expect(invoke(DESKTOP_IPC.taskWindowOpen, 'app')).resolves.toBeUndefined()
++    const task = harness.windows.at(-1)!
++    expect(task.urls).toEqual([expect.stringMatching(/^dsh-app:\/\/app\/#taskWindow=[0-9a-f-]+$/u)])
++    const event = { sender: task.webContents, senderFrame: task.webContents.mainFrame }
++    expect(harness.handlers.get(DESKTOP_IPC.updatesStatus)!(event)).toEqual({ phase: 'idle' })
++    expect(typeof harness.handlers.get(DESKTOP_IPC.deviceInfo)!(event)).toBe('string')
++    expect(() => harness.handlers.get(DESKTOP_IPC.updatesStatus)!({ sender: {}, senderFrame: { url: 'dsh-app://app/' } }))
++      .toThrow('unowned renderer')
++    const onboarding = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.onboardingActive)![1]
++    onboarding(event, true)
++    expect(task.setMinimumSize).toHaveBeenLastCalledWith(960, 600)
++    expect(task.setSize).toHaveBeenLastCalledWith(960, 700)
++    expect(main.setMinimumSize).not.toHaveBeenCalled()
++    const definitions = [{
++      id: 'test.toggle',
++      defaults: {
++        'desktop:macos': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:windows': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:linux': { code: 'KeyB', modifiers: ['primary'] },
++      },
++    }]
++    const shortcutsGet = harness.handlers.get(DESKTOP_IPC.shortcutsGet)!
++    await expect(shortcutsGet(event, definitions)).resolves.toMatchObject({ status: 'ready' })
++    for (const window of [main, task]) {
++      expect(window.webContents.send)
++        .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsChanged, expect.objectContaining({ status: 'ready' }))
++    }
++    await expect(shortcutsGet({ sender: {}, senderFrame: { url: 'dsh-app://app/' } }, definitions))
++      .rejects.toThrow('desktop shortcuts: rejected sender')
++    await expect(shortcutsGet({ sender: task.webContents, senderFrame: { url: 'dsh-app://app/' } }, definitions))
++      .rejects.toThrow('desktop shortcuts: rejected sender')
++    task.webContents.send.mockClear()
++    task.close()
++    await expect(shortcutsGet({ sender: main.webContents, senderFrame: main.webContents.mainFrame }, definitions))
++      .resolves.toMatchObject({ status: 'ready' })
++    expect(task.webContents.send).not.toHaveBeenCalled()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsChanged, expect.objectContaining({ status: 'ready' }))
++  })
++
++  it('retains shared shortcut definitions while another product window remains', async () => {
++    await readyWorkspace()
++    const main = harness.windows[0]!
++    await expect(invoke(DESKTOP_IPC.taskWindowOpen, 'app')).resolves.toBeUndefined()
++    const task = harness.windows.at(-1)!
++    const definitions = [{
++      id: 'test.toggle',
++      defaults: {
++        'desktop:macos': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:windows': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:linux': { code: 'KeyB', modifiers: ['primary'] },
++      },
++    }]
++    const shortcutsGet = harness.handlers.get(DESKTOP_IPC.shortcutsGet)!
++    const mainFrame = main.webContents.mainFrame
++    await expect(shortcutsGet({ sender: main.webContents, senderFrame: mainFrame }, definitions))
++      .resolves.toMatchObject({ status: 'ready' })
++    const dispatch = (): void => {
++      main.webContents.send.mockClear()
++      main.webContents.emit('before-input-event', { preventDefault: vi.fn() }, {
++        type: 'keyDown', key: 'b', code: 'KeyB', control: true, alt: false, shift: false, meta: false,
++        isComposing: false, isAutoRepeat: false, modifiers: [],
++      })
++    }
++    dispatch()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsInput, expect.objectContaining({ kind: 'keyboard', code: 'KeyB' }))
++    task.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
++    dispatch()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsInput, expect.objectContaining({ kind: 'keyboard', code: 'KeyB' }))
++    task.close()
++    dispatch()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsInput, expect.objectContaining({ kind: 'keyboard', code: 'KeyB' }))
++    await expect(shortcutsGet({ sender: main.webContents, senderFrame: mainFrame }, definitions))
++      .resolves.toMatchObject({ status: 'ready' })
++  })
++
++  it('clears shared shortcut definitions once no product window remains', async () => {
++    await readyWorkspace()
++    const main = harness.windows[0]!
++    const definitions = [{
++      id: 'test.toggle',
++      defaults: {
++        'desktop:macos': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:windows': { code: 'KeyB', modifiers: ['primary'] },
++        'desktop:linux': { code: 'KeyB', modifiers: ['primary'] },
++      },
++    }]
++    const shortcutsGet = harness.handlers.get(DESKTOP_IPC.shortcutsGet)!
++    const mainFrame = main.webContents.mainFrame
++    await expect(shortcutsGet({ sender: main.webContents, senderFrame: mainFrame }, definitions))
++      .resolves.toMatchObject({ status: 'ready' })
++    const dispatch = (): void => {
++      main.webContents.send.mockClear()
++      main.webContents.emit('before-input-event', { preventDefault: vi.fn() }, {
++        type: 'keyDown', key: 'b', code: 'KeyB', control: true, alt: false, shift: false, meta: false,
++        isComposing: false, isAutoRepeat: false, modifiers: [],
++      })
++    }
++    dispatch()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsInput, expect.objectContaining({ kind: 'keyboard', code: 'KeyB' }))
++    main.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
++    dispatch()
++    expect(main.webContents.send).not.toHaveBeenCalled()
++    await expect(shortcutsGet({ sender: main.webContents, senderFrame: mainFrame }, definitions))
++      .resolves.toMatchObject({ status: 'ready' })
++    dispatch()
++    expect(main.webContents.send)
++      .toHaveBeenCalledWith(DESKTOP_IPC.shortcutsInput, expect.objectContaining({ kind: 'keyboard', code: 'KeyB' }))
++    await expect(invoke(DESKTOP_IPC.taskWindowOpen, 'app')).resolves.toBeUndefined()
++    const task = harness.windows.at(-1)!
++    mainFrame.url = 'https://example.com/'
++    task.close()
++    dispatch()
++    expect(main.webContents.send).not.toHaveBeenCalled()
++  })
++
+   it('registers the window-owned directory picker during startup and rejects foreign callers', async () => {
+     await import('../src/main.ts')
+     await harness.preparing.promise
+diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
+index 46f670802e..18516c0183 100644
+--- a/packages/api/session-controller/README.i18n.yaml
++++ b/packages/api/session-controller/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: 1fdf707322fb6996
+   zh: 0204f7e9d4aa3cce
+ /session-controller/use-this-package:
+-  en: f9e4042fae88f801
+-  zh: f379f78966d57c2e
++  en: ed6e8829beb83cf9
++  zh: bf648f98f6bf10ac
+ /session-controller/client-references:
+   en: 41bdda1ac32df558
+   zh: aa5d0e325924066b
+diff --git a/packages/api/session-controller/README.md b/packages/api/session-controller/README.md
+index 02dff176ba..7750a58942 100644
+--- a/packages/api/session-controller/README.md
++++ b/packages/api/session-controller/README.md
+@@ -43,6 +43,8 @@ Client list rows and resident Sessions use the current `sessionListMetadata` pro
+ 
+ `session.create` returns a Session for a new conversation, and its response names the Session actually used. A named `sessionId` is reused while it is blank (no turn has started), belongs to the requested directory, is an unarchived member of the requested Workspace, and is not written by another owner; a live Session is reused in place, and a persisted one is resumed while retaining its writer lock. The reused Session runs the requested `agentPreset`, or the configured default when the request names none: its recorded preset is not resolved, and a change is logged as `agent-preset/selected` before the Agent is published. A named Session that has started, fails the Workspace placement, or is written by another owner stays unchanged, and a new Session is created instead. A `sessionId` with no stored Session becomes the new Session's identity. A named Session in another directory fails with `session/conflict`, and one owned by subagent routing with `session/agent-busy`; both checks precede preset resolution. Creations naming one identity run in arrival order, including their preset resolution, and each response reports the preset its own request left the Session running. `session.list` includes persisted blanks using cached metadata, without opening cold log bodies.
+ 
++A client can supply a `blankWindowId` to reserve a blank Session for one task window during the current Host run. Reuse requires the same window identifier. Starting the first turn clears the reservation.
++
+ Client list refreshes retain unchanged row objects and reuse the items array when order and values match. Each row's `retainedBy` contains positive local reference-source counts; Host metadata refreshes cannot overwrite them. Cache membership checks use a per-refresh ID set, so reconciliation grows linearly with the current list and retained cache sizes. Host summary updates replace running and Agent availability; local create/fork responses only fill missing metadata on existing rows. Removed ordinary Sessions retain projection stores only when their catalogs contain children.
+ 
+ Background-job rows and observation streams belong to [`dsh-api-job-controller`](../job-controller/README.md); the control stream carries projections only.
+diff --git a/packages/api/session-controller/README.zh.md b/packages/api/session-controller/README.zh.md
+index b01a99cc1f..eccd094150 100644
+--- a/packages/api/session-controller/README.zh.md
++++ b/packages/api/session-controller/README.zh.md
+@@ -43,6 +43,8 @@ Client 列表行和驻留 Session 使用当前 `sessionListMetadata` 投影纠
+ 
+ `session.create` 返回一个用于新对话的 Session，响应指明实际使用的 Session。请求指明的 `sessionId` 在满足以下条件时被复用：仍为空白（尚未开始任何轮次）、属于请求的目录、是请求的工作区中未归档的成员，且未被其他写者占用；活动 Session 原地复用，持久化 Session 被恢复并持续持有其写锁。被复用的 Session 运行请求的 `agentPreset`，请求未指明时运行配置的默认 preset：不解析它记录的 preset，变更在 Agent 发布前记录为 `agent-preset/selected`。指明的 Session 若已开始、不满足工作区归属，或被其他写者占用，则保持不变，改为新建 Session。没有对应已存储 Session 的 `sessionId` 成为新 Session 的标识。指明其他目录中的 Session 返回 `session/conflict`，指明由 subagent 路由拥有的 Session 返回 `session/agent-busy`；这两项检查先于 preset 解析。指明同一标识的创建请求按到达顺序执行，preset 解析也包含在内，每个响应报告其自身请求完成时该 Session 运行的 preset。`session.list` 根据缓存元数据列出持久化空白会话，不打开冷日志正文。
+ 
++客户端可以通过 blankWindowId 为当前 Host 运行中的一个任务窗口保留空白会话。复用请求须携带相同的窗口标识。开始第一轮后解除保留。
++
+ Client 列表刷新保留未变化的行对象，并在顺序和值均相同时复用条目数组。每行的 `retainedBy` 包含正数的本地引用来源计数，Host 元数据刷新不能覆盖它们。缓存成员检查使用每次刷新构建的 ID 集合，因此对账成本随当前列表和保留缓存的规模线性增长。 Host 摘要更新会替换运行状态与 Agent 可用性；本地 create/fork 响应只补充已有行缺失的元数据。普通 Session 被移除后，仅在目录仍有子项时保留其投影 store。
+ 
+ 后台 job 的名册行与观测流属于 [`dsh-api-job-controller`](../job-controller/README.zh.md)；控制流只承载投影。
+diff --git a/packages/api/session-controller/src/client/contract/sessions.ts b/packages/api/session-controller/src/client/contract/sessions.ts
+index a52d2c155a..8c5d7fc923 100644
+--- a/packages/api/session-controller/src/client/contract/sessions.ts
++++ b/packages/api/session-controller/src/client/contract/sessions.ts
+@@ -90,6 +90,7 @@ export interface ISessions {
+     cwd?: string
+     sessionId?: SessionId
+     agentPreset?: string
++    blankWindowId?: import('../../types.ts').SessionCreateRequest['blankWindowId']
+   }): Promise<SessionId>
+   /**
+    * Resolve an already discovered direct-parent address without opening it.
+diff --git a/packages/api/session-controller/src/client/sessions/manager.ts b/packages/api/session-controller/src/client/sessions/manager.ts
+index b8bec9be8a..1eb8762357 100644
+--- a/packages/api/session-controller/src/client/sessions/manager.ts
++++ b/packages/api/session-controller/src/client/sessions/manager.ts
+@@ -511,11 +511,13 @@ export class SessionManager {
+       cwd?: string
+       sessionId?: SessionId
+       agentPreset?: string
++      blankWindowId?: import('../../types.ts').SessionCreateRequest['blankWindowId']
+     } = {},
+   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
+     const shared = {
+       ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+       ...(opts.agentPreset === undefined ? {} : { agentPreset: opts.agentPreset }),
++      ...(opts.blankWindowId === undefined ? {} : { blankWindowId: opts.blankWindowId }),
+     }
+     const payload = opts.workspaceId !== undefined
+       ? { workspaceId: opts.workspaceId, ...shared }
+diff --git a/packages/api/session-controller/src/client/sessions/service.ts b/packages/api/session-controller/src/client/sessions/service.ts
+index 8511b882e2..9b9126f312 100644
+--- a/packages/api/session-controller/src/client/sessions/service.ts
++++ b/packages/api/session-controller/src/client/sessions/service.ts
+@@ -436,6 +436,7 @@ export class ClientSessions implements ISessions {
+     cwd?: string
+     sessionId?: SessionId
+     agentPreset?: string
++    blankWindowId?: import('../../types.ts').SessionCreateRequest['blankWindowId']
+   } = {}): Promise<SessionId> {
+     const result = await this.manager.create(opts)
+     if (!result.ok) throw new SessionCreateError(result.error, opts.sessionId)
+diff --git a/packages/api/session-controller/src/commands.ts b/packages/api/session-controller/src/commands.ts
+index 8dd38573c8..934f00f73c 100644
+--- a/packages/api/session-controller/src/commands.ts
++++ b/packages/api/session-controller/src/commands.ts
+@@ -91,6 +91,7 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
+ 
+ /** Implements Session business commands delegated by the Session Controller Remote service. */
+ export class SessionCommandController {
++  private readonly blankWindows = new Map<SessionId, NonNullable<SessionCreateRequest['blankWindowId']>>()
+   /**
+    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
+    * @param agents - sole owner of create, resume, and Session-local model selection.
+@@ -100,12 +101,19 @@ export class SessionCommandController {
+     private readonly ctx: Context,
+     private readonly agents: ApiSessionAgentController,
+     private readonly defaultCwd: string,
+-  ) {}
++  ) {
++    ctx.on('session/event', (session, event) => {
++      if (event.type === 'turn/start') this.blankWindows.delete(session.id)
++    })
++  }
+ 
+   /**
+    * Create one ordinary Session for a new conversation, reusing the named
+-   * blank Session while it is an unarchived member of the requested Workspace.
+-   * @param request - optional blank Session to reuse, location, and Agent preset.
++   * blank Session while it is unarchived, a member of the requested Workspace
++   * when one is named, and reserved under the same `blankWindowId`; the first
++   * started turn clears the reservation.
++   * @param request - optional blank Session to reuse, its reserving window
++   * identity, location, and Agent preset.
+    * @returns the created or reused Session identity and its preset when configured.
+    */
+   async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+@@ -128,13 +136,15 @@ export class SessionCommandController {
+         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+         cwd,
+         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+-        reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
++        reusable: sessionId => this.blankWindows.get(sessionId) === request.blankWindowId
++          && !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
+           && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
+       })
+     } catch (error) {
+       this.rejectCreation(error)
+     }
+     const sessionId = created.agent.id
++    if (request.blankWindowId !== undefined) this.blankWindows.set(sessionId, request.blankWindowId)
+     if (workspace !== undefined) {
+       try {
+         await workspace.attachSession(sessionId)
+diff --git a/packages/api/session-controller/src/types.ts b/packages/api/session-controller/src/types.ts
+index c0b2b9a573..401071631f 100644
+--- a/packages/api/session-controller/src/types.ts
++++ b/packages/api/session-controller/src/types.ts
+@@ -292,6 +292,8 @@ export interface SessionCreateRequest {
+   readonly cwd?: string
+   /** Blank Session to reuse while it is reusable, or the identity of a new Session when none is stored under it. */
+   readonly sessionId?: SessionId
++  /** Reserves the blank Session for one window during the current Host run; reuse requires the same identity. */
++  readonly blankWindowId?: import('@deepseek-ai/dsh-brand').Branded<'BlankWindowId'>
+   /** Preset the Session runs, replacing a reused Session's recorded preset; the configured default when omitted. */
+   readonly agentPreset?: string
+ }
+diff --git a/packages/api/session-controller/tests/commands-create-fork.host.spec.ts b/packages/api/session-controller/tests/commands-create-fork.host.spec.ts
+index f43ce3f116..bca17714bc 100644
+--- a/packages/api/session-controller/tests/commands-create-fork.host.spec.ts
++++ b/packages/api/session-controller/tests/commands-create-fork.host.spec.ts
+@@ -57,6 +57,24 @@ async function baseContext(): Promise<Context> {
+ }
+ 
+ describe('Session creation failures', () => {
++  it('reuses a reserved blank session only from the window that reserved it', async () => {
++    const ctx = await baseContext()
++    try {
++      ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archivedSessionIds: [] } as never)
++      const id = SessionId('window-blank')
++      const blankWindowId = 'window-a' as NonNullable<Parameters<SessionCommandController['create']>[0]['blankWindowId']>
++      const createSession = vi.fn(publishedSession(ctx, id))
++      const controller = new SessionCommandController(ctx, controllerAgents(ctx, { createSession }), '/workspace')
++      await controller.create({ blankWindowId })
++      createSession.mockResolvedValue(createSession.mock.results[0]!.value)
++      await controller.create({ sessionId: id })
++      await controller.create({ sessionId: id, blankWindowId })
++      expect(createSession.mock.calls[1]![0].reusable(id)).toBe(false)
++      expect(createSession.mock.calls[2]![0].reusable(id)).toBe(true)
++    } finally {
++      await ctx.fiber.dispose()
++    }
++  })
+   it('creates in the default cwd without a named identity when no explicit target is supplied', async () => {
+     const ctx = await baseContext()
+     ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archivedSessionIds: [] } as never)
+diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
+index 55e03054ce..13e04b11ea 100644
+--- a/packages/client/ui-workspace/src/client/navigation.ts
++++ b/packages/client/ui-workspace/src/client/navigation.ts
+@@ -157,8 +157,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     readonly attempt: Promise<SessionId>
+   }>()
+   private readonly lifetime = new AbortController()
++  private readonly taskWindowId = typeof location === 'undefined'
++    ? null
++    : new URLSearchParams(location.hash.slice(1)).get('taskWindow')
+   private readonly selection = createSnapshotStore<MainSelection>(
+-    {}, { persist: { name: 'dsh.sessions.current' } },
++    {}, { persist: { name: this.taskWindowId === null ? 'dsh.sessions.current' : `dsh.sessions.current.${this.taskWindowId}` } },
+   )
+   private mainReference: SessionReference | undefined
+ 
+@@ -245,7 +248,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     readonly sessionId?: SessionId
+     readonly agentPreset?: string
+   }): Promise<SessionId> {
+-    const sessionId = await this.sessions.create(request)
++    const sessionId = await this.sessions.create({
++      ...request,
++      ...(this.taskWindowId === null ? {} : {
++        blankWindowId: this.taskWindowId as NonNullable<NonNullable<Parameters<ISessions['create']>[0]>['blankWindowId']>,
++      }),
++    })
+     const named = request.sessionId
+     if (named !== undefined && named !== sessionId) {
+       void this.sessions.refreshProjections(named).catch((reason: unknown) => {

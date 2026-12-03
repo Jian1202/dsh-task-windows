@@ -1,0 +1,14 @@
+# 百度网盘上传残留
+*.baiduyun.uploading.cfg
+# 本地运行日志
+*.local.log
+*.log
+# 团队工作区状态
+.agent-teams/
+# 防御性排除
+node_modules/
+electron-runtime/
+
+# 原生窗口探针的本地输出
+/prototype/native/result.json
+/prototype/native/.native-*/
